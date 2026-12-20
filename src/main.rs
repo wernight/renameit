@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod gui;
+mod tag_editor;
 
 use renameit::cli;
 

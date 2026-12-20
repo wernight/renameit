@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use crate::tag_editor::TagEditor;
 
 /// Files and folders being read in another thread (the window stays usable).
 struct Loading {
@@ -47,6 +48,7 @@ pub struct App {
     recursive: bool,
     dialog: Dialog,
     loading: Option<Loading>,
+    tag_editor: Option<TagEditor>,
     /// The filters as last saved in `rit::last_used_path()`.
     saved_filters: String,
 }
@@ -66,6 +68,7 @@ impl App {
             recursive: true,
             dialog: Dialog::None,
             loading: None,
+            tag_editor: None,
             saved_filters: String::new(),
         };
         app.show_not_added(messages);
@@ -166,6 +169,17 @@ impl App {
             (&self.files.files, &self.file_checked)
         };
         paths.iter().zip(checked).filter(|(_, c)| **c).map(|(p, _)| p.clone()).collect()
+    }
+
+    /// The checked MP3 files of the list.
+    fn checked_mp3s(&self) -> Vec<String> {
+        self.files
+            .files
+            .iter()
+            .zip(&self.file_checked)
+            .filter(|(f, c)| **c && renameit::tags::is_mp3(f))
+            .map(|(f, _)| f.clone())
+            .collect()
     }
 
     fn build_list(&self) -> RenamingList {
@@ -448,7 +462,7 @@ impl App {
 
     fn files_panel(&mut self, ui: &mut egui::Ui) {
         let (count, errors, warnings) = self.stats;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let dirs = self.renames_dirs();
             ui.label("Rename:");
             if ui.selectable_label(!dirs, format!("Files ({})", self.files.files.len())).clicked() {
@@ -470,6 +484,18 @@ impl App {
             ui.checkbox(&mut self.recursive, "sub-folders");
             if ui.button("Clear").clicked() {
                 self.clear_files();
+            }
+            if !dirs {
+                let any_mp3 = self.loading.is_none()
+                    && self.files.files.iter().zip(&self.file_checked).any(|(f, c)| *c && renameit::tags::is_mp3(f));
+                if ui
+                    .add_enabled(any_mp3, egui::Button::new("MP3 tags..."))
+                    .on_hover_text("Edit the tags of the checked MP3 files")
+                    .on_disabled_hover_text("Check MP3 files in the list to edit their tags")
+                    .clicked()
+                {
+                    self.tag_editor = Some(TagEditor::new(self.checked_mp3s()));
+                }
             }
             ui.separator();
             let rename = egui::Button::new(RichText::new("Rename").strong());
@@ -724,6 +750,16 @@ impl eframe::App for App {
 
         let ctx = ui.ctx().clone();
         self.dialogs(&ctx);
+        if let Some(editor) = &mut self.tag_editor {
+            let (closed, saved) = editor.show(&ctx);
+            if saved {
+                // The ID3 macros may give other names now.
+                self.dirty = true;
+            }
+            if closed {
+                self.tag_editor = None;
+            }
+        }
     }
 }
 

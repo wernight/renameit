@@ -18,7 +18,9 @@ Download from the Releases (or the [Actions](../../actions) artifacts):
 - `RenameIt-windows-x64.zip`: portable Windows version (`RenameIt.exe`).
 - `RenameIt-linux-x64.tar.gz`: Linux version.
 
-`v*` tags are built and attached to their release automatically. The Windows
+A merge into `master` with a new version in `Cargo.toml` publishes the
+release `v<version>` automatically (`v*` tags pushed by hand are built and
+attached to their release too). The Windows
 binaries aren't signed yet: SmartScreen may ask to confirm ("More info", then
 "Run anyway").
 
@@ -38,7 +40,8 @@ in `filters/`.
 
 Features: search and replace with plain text, wildcards or regular
 expressions, macros (`$(FileName)`, `$(FileExt)`, `$(ModDate)`, `$(ModTime)`,
-ID3 tags...), number series, case changes, automatic numbering of duplicate
+ID3 tags...), an editor for the tags of MP3 files (all the checked files at
+once or one by one, track numbering), number series, case changes, automatic numbering of duplicate
 names (`name (2)`, `name (3)`...), renaming of any part of the path (moving files between
 folders, renaming folder trees), the last used filters restored at start,
 detection of conflicts and invalid names

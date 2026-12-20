@@ -9,6 +9,7 @@ pub mod filter;
 pub mod path;
 pub mod renamer;
 pub mod rit;
+pub mod tags;
 
 use filter::FilterSet;
 use renamer::RenamingList;
