@@ -23,6 +23,10 @@ CSimpleShlExt::~CSimpleShlExt()
 {
 	if (m_szFiles != NULL)
 		delete [] m_szFiles;
+
+	// Free the context menu bitmap (GDI object).
+	if (m_hMenuBmp != NULL)
+		DeleteObject(m_hMenuBmp);
 }
 
 
