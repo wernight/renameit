@@ -1,12 +1,22 @@
 //! The Rename-It! window.
 
 use eframe::egui::{self, Color32, RichText};
-use renameit::collect::FileList;
+use renameit::collect::{FileList, Progress};
 use renameit::filter::{CaseChange, FilterSet, SearchMode, SearchReplace, MACROS};
 use renameit::path::{part, FilteredPath, PathInfo};
 use renameit::renamer::{Level, Problem, RenamingList};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+
+/// Files and folders being read in another thread (the window stays usable).
+struct Loading {
+    progress: Progress,
+    thread: JoinHandle<FileList>,
+    /// The list before, kept when the reading is cancelled or fails.
+    previous: FileList,
+}
 
 /// What the user is asked or told in a modal dialog.
 enum Dialog {
@@ -36,6 +46,7 @@ pub struct App {
     dirty: bool,
     recursive: bool,
     dialog: Dialog,
+    loading: Option<Loading>,
     /// The filters as last saved in `rit::last_used_path()`.
     saved_filters: String,
 }
@@ -54,6 +65,7 @@ impl App {
             dirty: true,
             recursive: true,
             dialog: Dialog::None,
+            loading: None,
             saved_filters: String::new(),
         };
         app.show_not_added(messages);
@@ -77,21 +89,55 @@ impl App {
         self.dirty = true;
     }
 
+    /// Add files and folders, reading them in another thread.
     fn add_paths(&mut self, paths: Vec<PathBuf>, recursive: bool) {
-        for p in paths {
-            if p.is_dir() {
-                self.files.add_folder(&p);
-                self.files.add_folder_content(&p, recursive);
-            } else {
-                self.files.add_file(&p);
+        if self.loading.is_some() {
+            return;
+        }
+        let progress = Progress::default();
+        let previous = self.files.clone();
+        let mut files = std::mem::take(&mut self.files);
+        files.progress = Some(progress.clone());
+        let thread = std::thread::spawn(move || {
+            for p in paths {
+                if p.is_dir() {
+                    files.add_folder(&p);
+                    files.add_folder_content(&p, recursive);
+                } else {
+                    files.add_file(&p);
+                }
+            }
+            files.progress = None;
+            files
+        });
+        self.files = previous.clone();
+        self.loading = Some(Loading { progress, thread, previous });
+    }
+
+    /// Take the result of the reading when it is over.
+    fn poll_loading(&mut self) {
+        if !self.loading.as_ref().is_some_and(|l| l.thread.is_finished()) {
+            return;
+        }
+        let Some(Loading { progress, thread, previous }) = self.loading.take() else { return };
+        match thread.join() {
+            Ok(_) if progress.cancel.load(Ordering::Relaxed) => self.files = previous,
+            Ok(files) => {
+                self.files = files;
+                // Only folders (ex: empty folders): show them.
+                if self.files.files.is_empty() && !self.files.dirs.is_empty() && !self.renames_dirs() {
+                    self.set_renames_dirs(true);
+                }
+                self.sync_checked();
+                self.show_not_added(Vec::new());
+            }
+            Err(e) => {
+                self.files = previous;
+                let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                self.dialog = Dialog::Message("Reading failed".into(), why.unwrap_or_else(|| "Unknown error.".into()));
             }
         }
-        // Only folders (ex: empty folders): show them.
-        if self.files.files.is_empty() && !self.files.dirs.is_empty() && !self.renames_dirs() {
-            self.set_renames_dirs(true);
-        }
-        self.sync_checked();
-        self.show_not_added(Vec::new());
+        self.dirty = true;
     }
 
     /// Switch between renaming files and renaming folders.
@@ -103,6 +149,9 @@ impl App {
     }
 
     fn clear_files(&mut self) {
+        if self.loading.is_some() {
+            return;
+        }
         self.files.clear();
         self.file_checked.clear();
         self.dir_checked.clear();
@@ -163,6 +212,9 @@ impl App {
     }
 
     fn rename(&mut self, allow_warnings: bool) {
+        if self.loading.is_some() {
+            return;
+        }
         let mut list = self.build_list();
         if list.is_empty() {
             self.dialog = Dialog::Message("Rename-It!".into(), "No file has to be renamed.".into());
@@ -434,6 +486,23 @@ impl App {
         });
         ui.separator();
 
+        if let Some(l) = &self.loading {
+            let n = l.progress.count.load(Ordering::Relaxed);
+            let mut cancel = false;
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 3.0);
+                    ui.spinner();
+                    ui.label(format!("Reading... {n} files and folders"));
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if cancel {
+                l.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+
         let dirs = self.renames_dirs();
         let total = if dirs { self.files.dirs.len() } else { self.files.files.len() };
         if total == 0 {
@@ -637,6 +706,10 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
             self.add_paths(dropped, true);
+        }
+        self.poll_loading();
+        if self.loading.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         if self.dirty {
             self.refresh();

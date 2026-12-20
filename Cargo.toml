@@ -4,7 +4,7 @@ description = "Rename thousands of files and folders at once, safely."
 license = "Apache-2.0"
 authors = ["Werner Beroux", "Markus Eriksson", "Rename-It! contributors"]
 repository = "https://github.com/Sommer2019/renameit"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
