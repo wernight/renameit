@@ -259,6 +259,15 @@ impl FilteredPath {
     pub fn full_path(&self) -> String {
         format!("{}{}{}", self.before, self.filtered, self.after)
     }
+
+    /// The renamed part of `new_path`, the new full path of this file: what
+    /// is between the unchanged beginning and end. Ex: renaming the
+    /// extension `.test` to `.foo.bar` gives `.foo.bar` (not `.bar`).
+    pub fn renamed_part<'a>(&self, new_path: &'a str) -> Option<&'a str> {
+        let end = new_path.len().checked_sub(self.after.len())?;
+        (new_path.starts_with(&self.before) && new_path.ends_with(&self.after) && end >= self.before.len())
+            .then(|| &new_path[self.before.len()..end])
+    }
 }
 
 /// Key used to compare paths the way the file system does.
@@ -320,5 +329,32 @@ mod tests {
         assert_eq!(part::to_rit(part::FILE | part::EXT), "File+Ext");
         assert_eq!(part::from_rit("LastDir"), part::LAST_DIR);
         assert!(!part::is_valid(part::LAST_DIR | part::FILE));
+    }
+
+    // wernight/renameit#5: renaming the extension ".test" to ".foo.bar".
+    #[test]
+    fn renamed_part_of_new_path() {
+        let before = p(r"\d\name.test");
+        let fp = FilteredPath::new(&PathInfo::new(&before), part::EXT);
+        assert_eq!(fp.filtered(), ".test");
+        assert_eq!(fp.renamed_part(&p(r"\d\name.foo.bar")), Some(".foo.bar"));
+        let fp = FilteredPath::new(&PathInfo::new(&before), part::FILE);
+        assert_eq!(fp.renamed_part(&p(r"\d\other (2).test")), Some("other (2)"));
+        assert_eq!(fp.renamed_part(&p(r"\e\name.test")), None);
+    }
+
+    // wernight/renameit#43, #38: files at the root of a drive or of a network share.
+    #[cfg(windows)]
+    #[test]
+    fn roots_and_network_paths() {
+        let i = PathInfo::new(r"C:\file.txt");
+        assert_eq!((i.root(), i.directory(), i.file_name()), (r"C:\", r"C:\", "file.txt"));
+        assert_eq!(FilteredPath::new(&i, part::FILE).filtered(), "file");
+        let i = PathInfo::new(r"\\server\share\file.txt");
+        assert_eq!((i.root(), i.directory(), i.file_name()), (r"\\server\share\", r"\\server\share\", "file.txt"));
+        let i = PathInfo::new(r"\\server\share\dir\file.txt");
+        assert_eq!(FilteredPath::new(&i, part::DIRS | part::FILE).filtered(), r"dir\file");
+        let i = PathInfo::new(r"\\?\UNC\server\share\file.txt");
+        assert_eq!(i.file_name(), "file.txt");
     }
 }

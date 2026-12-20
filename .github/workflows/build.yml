@@ -49,10 +49,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release
         run: cargo build --release --locked
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
       - name: Third-party licenses
-        run: |
-          cargo install cargo-about --locked --features cli
-          cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
+        run: cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
       - name: Package
         shell: bash
         run: |
@@ -67,12 +69,30 @@ jobs:
             chmod +x RenameIt
             tar czf "../RenameIt-${{ matrix.name }}.tar.gz" .
           fi
+      - name: Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$version" "/DDist=$PWD\dist" "/DOutputDir=$PWD" installer\RenameIt.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: RenameIt-${{ matrix.name }}
           path: dist/
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: RenameIt-${{ matrix.name }}-setup
+          path: RenameIt-${{ matrix.name }}-setup.exe
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: RenameIt-${{ matrix.name }}.*
+          files: |
+            RenameIt-${{ matrix.name }}.*
+            RenameIt-${{ matrix.name }}-setup.exe

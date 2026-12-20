@@ -124,7 +124,7 @@ impl CaseChange {
 }
 
 /// Macros usable in the replacement string.
-pub const MACROS: [&str; 12] = [
+pub const MACROS: [&str; 14] = [
     "$(FileDir)",
     "$(FileName)",
     "$(FileExt)",
@@ -137,6 +137,8 @@ pub const MACROS: [&str; 12] = [
     "$(ID3Year)",
     "$(ID3Comment)",
     "$(ID3Genre)",
+    "$(ModDate)",
+    "$(ModTime)",
 ];
 const MACRO_FILE_DIR: usize = 0;
 const MACRO_FILE_NAME: usize = 1;
@@ -144,6 +146,8 @@ const MACRO_FILE_EXT: usize = 2;
 const MACRO_UNFILTERED: usize = 3;
 const MACRO_FILTERED: usize = 4;
 const MACRO_ID3_FIRST: usize = 5;
+const MACRO_MOD_DATE: usize = 12;
+const MACRO_MOD_TIME: usize = 13;
 
 /// Private-use characters used as internal markers (never in file names).
 const MACRO_MARK: char = '\u{F8F0}';
@@ -348,6 +352,11 @@ impl<'a> CompiledFilter<'a> {
                 }
                 if has(MACRO_FILTERED) {
                     values[MACRO_FILTERED] = name.clone();
+                }
+                if has(MACRO_MOD_DATE) || has(MACRO_MOD_TIME) {
+                    let (date, time) = modification_time(original.path());
+                    values[MACRO_MOD_DATE] = date;
+                    values[MACRO_MOD_TIME] = time;
                 }
                 let escape = p.mode != SearchMode::Plain;
                 replace = replace_macros(&replace, &values, escape);
@@ -651,17 +660,65 @@ pub fn clean_tag_value(s: &str) -> String {
     out
 }
 
+/// Give the new names that are already taken (by another renamed file, or by
+/// an existing file that isn't renamed) a number: `name (2).ext`,
+/// `name (3).ext`... Unchanged names are kept.
+fn number_duplicates<S: AsRef<str>>(before: &[S], after: &mut [String], files: bool) {
+    use crate::path::fs_key;
+    use std::collections::HashSet;
+    let renamed: HashSet<String> = before.iter().map(|b| fs_key(b.as_ref())).collect();
+    let mut taken: HashSet<String> = HashSet::new();
+    for (b, a) in before.iter().zip(after.iter()) {
+        if b.as_ref() == a {
+            taken.insert(fs_key(a));
+        }
+    }
+    let is_free = |path: &str, taken: &HashSet<String>| {
+        let key = fs_key(path);
+        !taken.contains(&key) && (renamed.contains(&key) || std::fs::symlink_metadata(path).is_err())
+    };
+    for (b, a) in before.iter().zip(after.iter_mut()) {
+        if b.as_ref() == a {
+            continue;
+        }
+        if !is_free(a, &taken) {
+            let info = PathInfo::new(a);
+            let (head, tail) = if files {
+                (format!("{}{}", info.directory(), info.stem()), info.extension().to_string())
+            } else {
+                (a.clone(), String::new())
+            };
+            if let Some(free) = (2..).map(|n| format!("{head} ({n}){tail}")).find(|c| is_free(c, &taken)) {
+                *a = free;
+            }
+        }
+        taken.insert(fs_key(a));
+    }
+}
+
+/// The local modification date (`YYYY-MM-DD`) and time (`HH-MM-SS`, valid in
+/// file names) of a file; empty when unknown.
+fn modification_time(path: &str) -> (String, String) {
+    let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+        return (String::new(), String::new());
+    };
+    let t: chrono::DateTime<chrono::Local> = modified.into();
+    (t.format("%Y-%m-%d").to_string(), t.format("%H-%M-%S").to_string())
+}
+
 /// A list of filters with the part of the path they rename.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterSet {
     /// A combination of [`crate::path::part`] flags.
     pub rename_part: u32,
+    /// Add " (2)", " (3)"... to the new names that are already taken.
+    pub number_duplicates: bool,
     pub filters: Vec<SearchReplace>,
 }
 
 impl Default for FilterSet {
     fn default() -> Self {
-        FilterSet { rename_part: crate::path::part::FILE, filters: Vec::new() }
+        FilterSet { rename_part: crate::path::part::FILE, number_duplicates: false, filters: Vec::new() }
     }
 }
 
@@ -672,7 +729,7 @@ impl FilterSet {
         for f in &mut compiled {
             f.start();
         }
-        paths
+        let mut out = paths
             .iter()
             .map(|p| {
                 let info = PathInfo::new(p.as_ref());
@@ -685,7 +742,11 @@ impl FilterSet {
                 fp.set_filtered(name);
                 fp.full_path()
             })
-            .collect()
+            .collect::<Vec<String>>();
+        if self.number_duplicates {
+            number_duplicates(paths, &mut out, crate::path::part::renames_files(self.rename_part));
+        }
+        out
     }
 }
 
@@ -775,5 +836,94 @@ mod tests {
     #[test]
     fn clean_values() {
         assert_eq!(clean_tag_value(r#"a: b/c "d""#), "a - b-c ''d''");
+    }
+
+    // wernight/renameit#42, #41: RegExp + Change case, without "Replace once".
+    #[test]
+    fn regexp_case_change_all_matches() {
+        let f = SearchReplace {
+            search: "[a-z]+".into(),
+            replace: r"\0".into(),
+            mode: SearchMode::RegExp,
+            once: false,
+            change_case: CaseChange::Upper,
+            ..Default::default()
+        };
+        assert_eq!(run(f, "ab-cd_12.ef"), "AB-CD_12.EF");
+        let f = SearchReplace { search: "*".into(), replace: "*".into(), once: false, change_case: CaseChange::Word, ..Default::default() };
+        assert_eq!(run(f, "hello world"), "Hello World");
+    }
+
+    // wernight/renameit#1: wildcards with characters special in regular expressions.
+    #[test]
+    fn wildcards_with_special_characters() {
+        let f = SearchReplace { search: "*[1](a+b)^$.{x}*".into(), replace: "*-*".into(), ..Default::default() };
+        assert_eq!(run(f, "pre[1](a+b)^$.{x}post"), "pre-post");
+        let f = SearchReplace { search: "?".into(), replace: "#".into(), once: false, ..Default::default() };
+        assert_eq!(run(f, "™é"), "##");
+    }
+
+    // wernight/renameit#3, #4: Turkish and other non-ASCII characters.
+    #[test]
+    fn unicode_names() {
+        assert_eq!(CaseChange::Upper.apply("ışık ™"), "IŞIK ™");
+        assert_eq!(CaseChange::Lower.apply("İSTANBUL"), "i̇stanbul");
+        let f = SearchReplace { search: "™".into(), replace: "(TM)".into(), mode: SearchMode::Plain, ..Default::default() };
+        assert_eq!(run(f, "Brand™ ğüşöç"), "Brand(TM) ğüşöç");
+    }
+
+    // wernight/renameit#19: modification date and time macros.
+    #[test]
+    fn modification_macros() {
+        let dir = std::env::temp_dir().join(format!("renameit-moddate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_string_lossy().to_string();
+        let f = SearchReplace { search: "".into(), replace: "$(ModDate) $(ModTime)".into(), mode: SearchMode::Plain, ..Default::default() };
+        let mut c = f.compile();
+        c.start();
+        let mut name = "a".to_string();
+        c.filter(&mut name, &PathInfo::new(&path), "a");
+        std::fs::remove_dir_all(&dir).unwrap();
+        // "2026-12-20 14-05-09"
+        assert_eq!(name.len(), 19, "{name}");
+        assert!(name.chars().enumerate().all(|(i, c)| match i {
+            4 | 7 | 13 | 16 => c == '-',
+            10 => c == ' ',
+            _ => c.is_ascii_digit(),
+        }), "{name}");
+    }
+
+    // wernight/renameit#22: number the new names that are already taken.
+    #[test]
+    fn numbered_duplicates() {
+        let sep = crate::path::SEP;
+        let dir = std::env::temp_dir().join(format!("renameit-dupes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = format!("{}{sep}", dir.display());
+        // "x.txt" exists and isn't renamed: it's taken too.
+        std::fs::write(dir.join("x.txt"), "").unwrap();
+        let before: Vec<String> = ["a1.txt", "a2.txt", "b.txt", "c.txt"].iter().map(|n| format!("{d}{n}")).collect();
+        let set = FilterSet {
+            rename_part: crate::path::part::FILE | crate::path::part::EXT,
+            number_duplicates: true,
+            filters: vec![SearchReplace { search: "*.txt".into(), replace: "x.txt".into(), ..Default::default() }],
+        };
+        let after = set.apply(&before);
+        let names: Vec<&str> = after.iter().map(|a| a.strip_prefix(&d).unwrap()).collect();
+        assert_eq!(names, ["x (2).txt", "x (3).txt", "x (4).txt", "x (5).txt"]);
+
+        // Only the renamed part gets the number (renaming the name only).
+        let before = vec![format!("{d}a.jpg"), format!("{d}b.jpg"), format!("{d}c.png")];
+        let set = FilterSet {
+            number_duplicates: true,
+            filters: vec![SearchReplace { search: "".into(), replace: "photo".into(), mode: SearchMode::Plain, ..Default::default() }],
+            ..Default::default()
+        };
+        let after = set.apply(&before);
+        let names: Vec<&str> = after.iter().map(|a| a.strip_prefix(&d).unwrap()).collect();
+        assert_eq!(names, ["photo.jpg", "photo (2).jpg", "photo.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

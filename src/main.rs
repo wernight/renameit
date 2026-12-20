@@ -36,6 +36,9 @@ fn main() {
             }
             Err(e) => messages.push(e),
         }
+    } else if let Some(Ok(last)) = renameit::rit::last_used_path().filter(|p| p.exists()).map(|p| renameit::rit::load(&p)) {
+        // The filters used last time.
+        filters = last.filters;
     }
     let files = cli::collect(&args);
     if let Err(e) = gui::run(files, filters, args.filter_file.clone(), messages) {

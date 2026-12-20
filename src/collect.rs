@@ -28,6 +28,34 @@ impl FileList {
         self.files.is_empty() && self.dirs.is_empty()
     }
 
+    /// Update the paths after a renaming (`(before, after)` pairs): renamed
+    /// files and folders get their new path, and so does everything inside a
+    /// renamed folder. The order of the lists is kept.
+    pub fn apply_renames(&mut self, renames: &[(String, String)]) {
+        // Longest paths first, so the deepest renamed folder wins.
+        let mut sorted: Vec<&(String, String)> = renames.iter().collect();
+        sorted.sort_by_key(|(b, _)| std::cmp::Reverse(b.chars().count()));
+        let new_path = |path: &str| -> String {
+            for (before, after) in &sorted {
+                let n = before.chars().count();
+                let head: String = path.chars().take(n).collect();
+                if fs_key(&head) != fs_key(before) {
+                    continue;
+                }
+                let rest: String = path.chars().skip(n).collect();
+                if rest.is_empty() || rest.starts_with(crate::path::is_sep) {
+                    return format!("{after}{rest}");
+                }
+            }
+            path.to_string()
+        };
+        for f in self.files.iter_mut().chain(self.dirs.iter_mut()) {
+            *f = new_path(f);
+        }
+        self.seen_files = self.files.iter().map(|f| fs_key(f)).collect();
+        self.seen_dirs = self.dirs.iter().map(|d| fs_key(d)).collect();
+    }
+
     /// Add a path given by the user: a file, a folder (its content is added,
     /// recursively if asked), or a wildcard pattern (`C:\foo\*.txt`).
     pub fn add_path(&mut self, arg: &str, recursive: bool) {
@@ -98,9 +126,13 @@ impl FileList {
             let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
             if !is_dir {
                 self.add_file(&p);
-            } else if recursive {
+            } else {
+                // The sub-folders can always be renamed; their content only
+                // when recursive.
                 self.add_folder(&p);
-                self.add_folder_content(&p, recursive);
+                if recursive {
+                    self.add_folder_content(&p, recursive);
+                }
             }
         }
     }
@@ -190,6 +222,26 @@ pub fn wildcard_match(pattern: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_applied_to_the_list() {
+        let sep = crate::path::SEP;
+        let p = |parts: &[&str]| parts.join(&sep.to_string());
+        let mut list = FileList::new();
+        list.files = vec![p(&["", "a", "x.txt"]), p(&["", "a", "sub", "y.txt"]), p(&["", "ab", "z.txt"])];
+        list.dirs = vec![p(&["", "a"]), p(&["", "a", "sub"]), p(&["", "ab"])];
+        // Renaming folders: the paths of the operations are final ("a\sub"
+        // was renamed inside the renamed "a").
+        let mut dirs_mode = list.clone();
+        dirs_mode.apply_renames(&[(p(&["", "a"]), p(&["", "b"])), (p(&["", "a", "sub"]), p(&["", "b", "sub2"]))]);
+        // What is inside a renamed folder follows it, but not "ab".
+        assert_eq!(dirs_mode.files, vec![p(&["", "b", "x.txt"]), p(&["", "b", "sub2", "y.txt"]), p(&["", "ab", "z.txt"])]);
+        assert_eq!(dirs_mode.dirs, vec![p(&["", "b"]), p(&["", "b", "sub2"]), p(&["", "ab"])]);
+        // Renaming files.
+        list.apply_renames(&[(p(&["", "a", "x.txt"]), p(&["", "c", "x2.txt"]))]);
+        assert_eq!(list.files[0], p(&["", "c", "x2.txt"]));
+        assert_eq!(list.dirs, vec![p(&["", "a"]), p(&["", "a", "sub"]), p(&["", "ab"])]);
+    }
 
     #[test]
     fn wildcards() {

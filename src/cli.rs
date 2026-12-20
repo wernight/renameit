@@ -136,7 +136,7 @@ pub fn run(args: &Args) -> i32 {
     }
     let code = match &report.failure {
         None => {
-            let _ = writeln!(out, "Done: {} renamed.", list.len());
+            let _ = writeln!(out, "Done: {}", report.summary(&list));
             0
         }
         Some((action, e)) => {

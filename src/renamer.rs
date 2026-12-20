@@ -100,6 +100,31 @@ pub struct RenameReport {
 }
 
 impl RenameReport {
+    /// Summary for the user, ex: "3 files renamed (5 operations: 3 renamings,
+    /// 1 folder created, 1 empty folder removed)."
+    pub fn summary(&self, list: &RenamingList) -> String {
+        let n = list.len();
+        let what = match (list.directories, n) {
+            (true, 1) => "folder",
+            (true, _) => "folders",
+            (false, 1) => "file",
+            (false, _) => "files",
+        };
+        let count = |f: fn(&Action) -> bool| self.done.iter().filter(|a| f(a)).count();
+        let renames = count(|a| matches!(a, Action::Rename { .. }));
+        let created = count(|a| matches!(a, Action::CreateDir(_)));
+        let removed = count(|a| matches!(a, Action::RemoveDir(_)));
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut details = vec![plural(renames, "renaming", "renamings")];
+        if created > 0 {
+            details.push(plural(created, "folder created", "folders created"));
+        }
+        if removed > 0 {
+            details.push(plural(removed, "empty folder removed", "empty folders removed"));
+        }
+        format!("{n} {what} renamed ({}: {}).", plural(self.done.len(), "operation", "operations"), details.join(", "))
+    }
+
     pub fn success(&self) -> bool {
         self.failure.is_none()
     }
@@ -122,7 +147,8 @@ impl RenamingList {
             .zip(after)
             .map(|(b, a)| Operation {
                 before: PathInfo::new(b).path().to_string(),
-                after: PathInfo::new(a).path().to_string(),
+                // A trailing separator means an empty name: keep it for check().
+                after: if a.ends_with(crate::path::is_sep) { a.clone() } else { PathInfo::new(a).path().to_string() },
             })
             .filter(|o| o.before != o.after)
             .collect();
@@ -186,8 +212,9 @@ impl RenamingList {
                 self.set_problem(i, ProblemCode::InUse, "In use: The file is opened by another process.");
             }
 
-            // New name.
-            if let Some((code, msg)) = check_name(after_info.file_name(), after_info.stem(), true) {
+            // New name (a path ending by a separator has an empty name).
+            let name = if after.ends_with(crate::path::is_sep) { "" } else { after_info.file_name() };
+            if let Some((code, msg)) = check_name(name, after_info.stem(), !self.directories) {
                 self.set_problem(i, code, msg);
             }
 
@@ -814,6 +841,41 @@ mod tests {
         assert!(!list.check());
         assert_eq!(list.problems[0].as_ref().unwrap().code, ProblemCode::Conflict);
         assert!(list.problems[1].is_none());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    // wernight/renameit#50: renaming must never delete or overwrite a file,
+    // even when the problems are ignored.
+    #[test]
+    fn never_overwrites() {
+        let d = temp_dir("overwrite");
+        fs::write(d.join("a"), "A").unwrap();
+        fs::write(d.join("b"), "B").unwrap();
+        fs::write(d.join("keep"), "K").unwrap();
+        let before = vec![s(&d.join("a")), s(&d.join("b"))];
+        let after = vec![s(&d.join("x")), s(&d.join("x"))];
+        let mut list = RenamingList::new(&before, &after, false);
+        assert!(!list.check());
+        assert!(list.problems.iter().all(|p| p.as_ref().is_some_and(|p| p.level() == Level::Error)));
+        // Ignoring the problems: the renaming fails and is reverted.
+        assert!(!list.perform(&mut |_, _| {}).success());
+        // Onto an existing file that isn't renamed.
+        let list = RenamingList::new(&[s(&d.join("a"))], &[s(&d.join("keep"))], false);
+        assert!(!list.perform(&mut |_, _| {}).success());
+        let content = |n: &str| fs::read_to_string(d.join(n)).unwrap();
+        assert_eq!((content("a"), content("b"), content("keep")), ("A".into(), "B".into(), "K".into()));
+        assert!(!d.join("x").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    // wernight/renameit#2: renaming to an empty name.
+    #[test]
+    fn empty_name_is_an_error() {
+        let d = temp_dir("empty");
+        fs::write(d.join("a"), "").unwrap();
+        let mut list = RenamingList::new(&[s(&d.join("a"))], &[format!("{}{SEP}", s(&d))], false);
+        assert!(!list.check());
+        assert_eq!(list.problems[0].as_ref().unwrap().code, ProblemCode::InvalidFileName);
         fs::remove_dir_all(d).unwrap();
     }
 

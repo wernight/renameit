@@ -10,9 +10,17 @@ https://github.com/wernight/renameit.
 Download
 --------
 
-Download `RenameIt.exe` (Windows) or `RenameIt` (Linux) from the
-[Actions](../../actions) artifacts, or from the Releases for tagged versions
-(`v*` tags are built and attached automatically).
+Download from the Releases (or the [Actions](../../actions) artifacts):
+
+- `RenameIt-windows-x64-setup.exe`: installer for Windows (Start menu, optional
+  desktop icon and "Rename with Rename-It!" in the Explorer context menu; no
+  admin rights needed).
+- `RenameIt-windows-x64.zip`: portable Windows version (`RenameIt.exe`).
+- `RenameIt-linux-x64.tar.gz`: Linux version.
+
+`v*` tags are built and attached to their release automatically. The Windows
+binaries aren't signed yet: SmartScreen may ask to confirm ("More info", then
+"Run anyway").
 
 Build it yourself with [Rust](https://rustup.rs):
 
@@ -29,9 +37,11 @@ Filter files (`.rit`) are compatible with the original version; examples are
 in `filters/`.
 
 Features: search and replace with plain text, wildcards or regular
-expressions, macros (`$(FileName)`, `$(FileExt)`, ID3 tags...), number
-series, case changes, renaming of any part of the path (moving files between
-folders, renaming folder trees), detection of conflicts and invalid names
+expressions, macros (`$(FileName)`, `$(FileExt)`, `$(ModDate)`, `$(ModTime)`,
+ID3 tags...), number series, case changes, automatic numbering of duplicate
+names (`name (2)`, `name (3)`...), renaming of any part of the path (moving files between
+folders, renaming folder trees), the last used filters restored at start,
+detection of conflicts and invalid names
 before renaming, cycles (`A->B, B->A`), and roll back if a renaming fails.
 
 License

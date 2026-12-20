@@ -34,6 +34,19 @@ pub fn save(path: &Path, filters: &FilterSet) -> Result<(), String> {
     std::fs::write(path, to_string(filters)).map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
+/// Where the GUI keeps the last used filters: `%APPDATA%\Rename-It!\last.rit`
+/// on Windows, `$XDG_CONFIG_HOME/renameit/last.rit` (or `~/.config/...`)
+/// elsewhere.
+pub fn last_used_path() -> Option<std::path::PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let dir = if cfg!(windows) {
+        env("APPDATA")?.join("Rename-It!")
+    } else {
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?.join("renameit")
+    };
+    Some(dir.join("last.rit"))
+}
+
 /// Decode the bytes of a filter file (UTF-16 with BOM, UTF-8, or ANSI).
 fn decode(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -54,6 +67,7 @@ fn decode(bytes: &[u8]) -> String {
 
 pub fn parse(text: &str) -> Result<Loaded, String> {
     let mut rename_part = None;
+    let mut number_duplicates = false;
     let mut filters = Vec::new();
     let mut warnings = Vec::new();
 
@@ -65,6 +79,9 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
             Some("General") => {
                 if let Some(v) = args.get("RenameWhat") {
                     rename_part = Some(part::from_rit(v));
+                }
+                if let Some(v) = args.get("NumberDuplicates") {
+                    number_duplicates = atoi(v) != 0;
                 }
             }
             Some(FILTER_SECTION) => filters.push(filter_from_args(args)),
@@ -106,7 +123,7 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
     if !part::is_valid(rename_part) {
         return Err(format!("Invalid RenameWhat value ({}).", part::to_rit(rename_part)));
     }
-    Ok(Loaded { filters: FilterSet { rename_part, filters }, warnings })
+    Ok(Loaded { filters: FilterSet { rename_part, number_duplicates, filters }, warnings })
 }
 
 fn filter_from_args(args: &HashMap<String, String>) -> SearchReplace {
@@ -172,7 +189,11 @@ fn atoi(s: &str) -> i64 {
 pub fn to_string(set: &FilterSet) -> String {
     let mut s = String::new();
     s += "[General]\n";
-    s += &format!("RenameWhat=\"{}\"\n\n", part::to_rit(set.rename_part));
+    s += &format!("RenameWhat=\"{}\"\n", part::to_rit(set.rename_part));
+    if set.number_duplicates {
+        s += "NumberDuplicates=\"1\"\n";
+    }
+    s += "\n";
     for f in &set.filters {
         s += &format!("[{FILTER_SECTION}]\n");
         s += &format!("search=\"{}\"\n", f.search);
@@ -227,5 +248,25 @@ seriesStart="-4"
         assert_eq!(loaded.filters.filters.len(), 1);
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(loaded.filters.rename_part, part::FILE);
+    }
+
+    // wernight/renameit#26 (Unicode in saved filters) and #22 (NumberDuplicates).
+    #[test]
+    fn unicode_and_options_saved() {
+        let set = FilterSet {
+            rename_part: part::FILE,
+            number_duplicates: true,
+            filters: vec![SearchReplace { search: "ışık ™ 証明".into(), replace: "Ğ €".into(), ..Default::default() }],
+        };
+        let dir = std::env::temp_dir().join(format!("renameit-rit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.rit");
+        save(&file, &set).unwrap();
+        let loaded = load(&file).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.filters.filters, set.filters);
+        assert!(loaded.filters.number_duplicates);
+        assert!(!parse("[General]\nRenameWhat=\"File\"\n").unwrap().filters.number_duplicates);
     }
 }
