@@ -58,7 +58,7 @@ jobs:
         run: |
           mkdir -p dist
           cp "${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
-          cp -r setup/Filters dist/Filters
+          cp -r filters dist/Filters
           cp LICENSE NOTICE THIRD-PARTY-LICENSES.html dist/
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

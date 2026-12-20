@@ -5,12 +5,9 @@ Copyright 2002 Markus Eriksson (original Rename-It!)
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This Rust version (src/, tests/) is a port of the original C++/MFC
-Rename-It! (apps/, https://github.com/wernight/renameit), modified and
+Rename-It! (https://github.com/wernight/renameit), modified and
 rewritten in Rust in 2026. It keeps the behaviour of the original filters,
 the .rit filter file format and the command-line options.
-
-Additional contributions:
-- 64-bit shell extension: Giuseppe Pischedda (jpix).
 
 Third-party Rust libraries used by the program and their licenses are listed
 in THIRD-PARTY-LICENSES.html, shipped with the binaries.

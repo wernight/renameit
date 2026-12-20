@@ -1,4 +1,4 @@
-//! Runs the original Rename-It! system tests (`test/test Filters/*.7z`).
+//! Runs the original Rename-It! system tests (`tests/legacy/`).
 //!
 //! Each archive contains `<name>/before/`, `<name>/after.ref/` and
 //! `<name>/filter.rit`. The files of `before` are renamed with the filter
@@ -13,8 +13,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn legacy_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("legacy")
+}
+
 fn suite_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("test").join("test Filters")
+    legacy_dir().join("filters")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -196,4 +200,37 @@ fn id3_tag_macros() {
             "OK = 5. 5-11 - 5-11.mp3",
         ]
     );
+}
+
+/// The original command-line test: the same filter, without and with `/R`.
+fn command_line_case(recursive: bool, reference: &str) {
+    let work = std::env::temp_dir().join(format!("renameit-legacy-cmdline-{recursive}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).unwrap();
+    sevenz_rust::decompress_file(legacy_dir().join("command-line").join("test_files.7z"), &work).unwrap();
+    let files = work.join("test_files");
+    let generated = files.join("after.generated");
+    copy_tree(&files.join("before"), &generated);
+    let args = Args {
+        execute: true,
+        filter_file: Some(legacy_dir().join("command-line").join("filter.rit")),
+        paths: vec![PathArg { path: generated.to_string_lossy().to_string(), recursive, all_files: true }],
+        ..Default::default()
+    };
+    let code = cli::run(&args);
+    let expected = snapshot(&files.join(reference));
+    let actual = snapshot(&generated);
+    let _ = fs::remove_dir_all(&work);
+    assert_eq!(code, 0);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn command_line_normal() {
+    command_line_case(false, "after.normal.ref");
+}
+
+#[test]
+fn command_line_recursive() {
+    command_line_case(true, "after.recursive.ref");
 }
