@@ -395,20 +395,23 @@ impl RenamingList {
 fn propagate_parent_renames(ops: &mut [Operation]) {
     let mut order: Vec<usize> = (0..ops.len()).collect();
     order.sort_by_key(|&i| ops[i].before.len());
-    let mut done: Vec<(String, String)> = Vec::new(); // (before key + SEP, after + SEP)
+    // before key + SEP -> after + SEP
+    let mut done: HashMap<String, String> = HashMap::with_capacity(ops.len());
     for i in order {
         let after_key = fs_key(&ops[i].after);
-        let best = done
-            .iter()
-            .filter(|(b, _)| after_key.starts_with(b.as_str()))
-            .max_by_key(|(b, _)| b.len());
-        if let Some((b, a)) = best {
+        // The longest renamed parent folder (prefix ending by a separator).
+        let best = after_key
+            .char_indices()
+            .rev()
+            .filter(|&(_, c)| c == SEP)
+            .find_map(|(p, c)| done.get(&after_key[..p + c.len_utf8()]).map(|a| (p + c.len_utf8(), a)));
+        if let Some((key_len, a)) = best {
             // Byte offset in the original string corresponding to the key prefix.
-            let prefix_chars = b.chars().count();
+            let prefix_chars = after_key[..key_len].chars().count();
             let cut = ops[i].after.char_indices().nth(prefix_chars).map(|(p, _)| p).unwrap_or(ops[i].after.len());
             ops[i].after = format!("{a}{}", &ops[i].after[cut..]);
         }
-        done.push((format!("{}{SEP}", fs_key(&ops[i].before)), format!("{}{SEP}", ops[i].after)));
+        done.insert(format!("{}{SEP}", fs_key(&ops[i].before)), format!("{}{SEP}", ops[i].after));
     }
 }
 

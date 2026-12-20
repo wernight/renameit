@@ -1,7 +1,7 @@
 //! Build the lists of files and folders to rename.
 
 use crate::path::{fs_key, PathInfo};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The files and folders added for renaming.
@@ -32,25 +32,26 @@ impl FileList {
     /// files and folders get their new path, and so does everything inside a
     /// renamed folder. The order of the lists is kept.
     pub fn apply_renames(&mut self, renames: &[(String, String)]) {
-        // Longest paths first, so the deepest renamed folder wins.
-        let mut sorted: Vec<&(String, String)> = renames.iter().collect();
-        sorted.sort_by_key(|(b, _)| std::cmp::Reverse(b.chars().count()));
-        let new_path = |path: &str| -> String {
-            for (before, after) in &sorted {
-                let n = before.chars().count();
-                let head: String = path.chars().take(n).collect();
-                if fs_key(&head) != fs_key(before) {
-                    continue;
-                }
-                let rest: String = path.chars().skip(n).collect();
-                if rest.is_empty() || rest.starts_with(crate::path::is_sep) {
-                    return format!("{after}{rest}");
+        // Look up each path and its parent folders, longest first, so the
+        // deepest renamed folder wins (linear in the size of the list).
+        let mut by_key: HashMap<String, &str> = HashMap::with_capacity(renames.len());
+        for (before, after) in renames {
+            by_key.entry(fs_key(before)).or_insert(after.as_str());
+        }
+        let new_path = |path: &str| -> Option<String> {
+            let ends = std::iter::once(path.len())
+                .chain(path.char_indices().rev().filter(|&(_, c)| crate::path::is_sep(c)).map(|(i, _)| i));
+            for end in ends {
+                if let Some(after) = by_key.get(&fs_key(&path[..end])) {
+                    return Some(format!("{after}{}", &path[end..]));
                 }
             }
-            path.to_string()
+            None
         };
         for f in self.files.iter_mut().chain(self.dirs.iter_mut()) {
-            *f = new_path(f);
+            if let Some(p) = new_path(f) {
+                *f = p;
+            }
         }
         self.seen_files = self.files.iter().map(|f| fs_key(f)).collect();
         self.seen_dirs = self.dirs.iter().map(|d| fs_key(d)).collect();
